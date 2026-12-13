@@ -111,7 +111,7 @@ static int do_send_file(struct asfd *asfd, struct sbuf *sb,
 		{
 			ret=send_whole_filel(asfd,
 #ifdef HAVE_WIN32
-				sb->path.cmd
+				sb->path.cmd,
 #endif
 				sb->datapth.buf,
 				1, &bytes, cntr, &bfd, NULL, 0);

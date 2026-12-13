@@ -100,9 +100,9 @@ EVP_CIPHER_CTX *enc_setup(int encrypt, const char *encryption_password,
 		size_t pass_len=strlen(encryption_password);
 		if(!pass_len || pass_len>sizeof(enc_key))
 		{
-			logp("Invalid encryption password length in %s(): %zu\n",
+			logp("Invalid encryption password length in %s(): %d\n",
 				__func__,
-				pass_len);
+				(int)pass_len);
 			goto error;
 		}
 		memcpy(enc_iv, new_enc, sizeof(new_enc));
@@ -380,7 +380,7 @@ enum send_e send_whole_file_gzl(struct asfd *asfd, const char *datapth,
 		if(strm.avail_in) /* all input will be used */
 		{
 			ret=SEND_FATAL;
-			logp("strm.avail_in=%d\n", strm.avail_in);
+			logp("strm.avail_in=%u\n", strm.avail_in);
 			break;
 		}
 	} while(flush!=Z_FINISH);
@@ -444,6 +444,8 @@ struct winbuf
 	struct cntr *cntr;
 	uint64_t *bytes;
 	struct asfd *asfd;
+	enum send_e ret;
+	int interrupted;
 };
 
 static DWORD WINAPI write_efs(PBYTE pbData,
@@ -455,11 +457,13 @@ static DWORD WINAPI write_efs(PBYTE pbData,
 	if(!md5_update(mybuf->md5, pbData, ulLength))
 	{
 		logp("md5_update() failed\n");
+		mybuf->ret=SEND_FATAL;
 		return ERROR_FUNCTION_FAILED;
 	}
 	iobuf_set(&wbuf, CMD_APPEND, (char *)pbData, (size_t)ulLength);
 	if(mybuf->asfd->write(mybuf->asfd, &wbuf))
 	{
+		mybuf->ret=SEND_FATAL;
 		return ERROR_FUNCTION_FAILED;
 	}
 	if(mybuf->quick_read)
@@ -467,9 +471,17 @@ static DWORD WINAPI write_efs(PBYTE pbData,
 		int qr;
 		if((qr=do_quick_read(mybuf->asfd,
 				mybuf->datapth, mybuf->cntr))<0)
+		{
+			mybuf->ret=SEND_FATAL;
 			return ERROR_FUNCTION_FAILED;
+		}
 		if(qr) // client wants to interrupt
+		{
+			// Not an error - stop reading, but the
+			// end file marker still needs to be sent.
+			mybuf->interrupted=1;
 			return ERROR_FUNCTION_FAILED;
+		}
 	}
 	return ERROR_SUCCESS;
 }
@@ -522,10 +534,14 @@ enum send_e send_whole_filel(struct asfd *asfd,
 			{
 				logp("md5_update() failed\n");
 				ret=SEND_FATAL;
+				break;
 			}
 			iobuf_set(&wbuf, CMD_APPEND, (char *)metadata, s);
 			if(asfd->write(asfd, &wbuf))
+			{
 				ret=SEND_FATAL;
+				break;
+			}
 
 			metadata+=s;
 			metalen-=s;
@@ -538,6 +554,7 @@ enum send_e send_whole_filel(struct asfd *asfd,
 #ifdef HAVE_WIN32
 		if(ret==SEND_OK && cmd==CMD_EFS_FILE)
 		{
+			DWORD efs_ret;
 			struct winbuf mybuf;
 			mybuf.md5=md5;
 			mybuf.quick_read=quick_read;
@@ -545,6 +562,8 @@ enum send_e send_whole_filel(struct asfd *asfd,
 			mybuf.cntr=cntr;
 			mybuf.bytes=bytes;
 			mybuf.asfd=asfd;
+			mybuf.ret=SEND_OK;
+			mybuf.interrupted=0;
 			// The EFS read function, ReadEncryptedFileRaw(),
 			// works in an annoying way. You have to give it a
 			// function that it calls repeatedly every time the
@@ -553,8 +572,21 @@ enum send_e send_whole_filel(struct asfd *asfd,
 			// it has read the whole file. I have no idea why
 			// they do not have a plain 'read()' function for it.
 
-			ReadEncryptedFileRaw((PFE_EXPORT_FUNC)write_efs,
+			efs_ret=ReadEncryptedFileRaw((PFE_EXPORT_FUNC)write_efs,
 				&mybuf, bfd->pvContext);
+			if(mybuf.ret!=SEND_OK)
+			{
+				ret=mybuf.ret;
+			}
+			else if(efs_ret!=ERROR_SUCCESS && !mybuf.interrupted)
+			{
+				logw(asfd, cntr, "Error when reading EFS file %s in %s: %lu\n",
+					bfd->path,
+					__func__,
+					(unsigned long)efs_ret
+				);
+				ret=SEND_ERROR;
+			}
 		}
 		else
 #endif

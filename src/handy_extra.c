@@ -44,11 +44,14 @@ static int do_encryption(struct asfd *asfd, EVP_CIPHER_CTX *ctx,
 EVP_CIPHER_CTX *enc_setup(int encrypt, const char *encryption_password,
 	int key_deriv, uint64_t salt)
 {
-	uint8_t enc_iv[9];
-	uint8_t enc_key[256];
+	int key_len;
 	EVP_CIPHER_CTX *ctx=NULL;
 	const EVP_CIPHER *cipher=NULL;
-	int key_len;
+	uint8_t enc_iv[9];
+	uint8_t enc_key[256];
+
+	memset(enc_iv, 0, sizeof(enc_iv));
+	memset(enc_key, 0, sizeof(enc_key));
 
 	switch(key_deriv)
 	{
@@ -61,7 +64,7 @@ EVP_CIPHER_CTX *enc_setup(int encrypt, const char *encryption_password,
 			break;
 		default:
 			logp("Could not determine cipher from: %d\n", key_deriv);
-			break;
+			goto error;
 	}
 
 	if(!encryption_password)
@@ -94,9 +97,17 @@ EVP_CIPHER_CTX *enc_setup(int encrypt, const char *encryption_password,
 		uint8_t new_enc[]={
 			'[', 'l', 'k', 'd', '.', '$', 'G', 0xa3, '\0'
 		};
-		memcpy(enc_iv, new_enc, 9);
-		strcpy((char*)enc_key, encryption_password);
-		key_len=strlen(encryption_password);
+		size_t pass_len=strlen(encryption_password);
+		if(!pass_len || pass_len>sizeof(enc_key))
+		{
+			logp("Invalid encryption password length in %s(): %zu\n",
+				__func__,
+				pass_len);
+			goto error;
+		}
+		memcpy(enc_iv, new_enc, sizeof(new_enc));
+		memcpy(enc_key, encryption_password, pass_len);
+		key_len=(int)pass_len;
 	}
 
 	if(!(ctx=(EVP_CIPHER_CTX *)EVP_CIPHER_CTX_new()))

@@ -147,6 +147,15 @@ error:
 	return NULL;
 }
 
+static void enc_ctx_free(EVP_CIPHER_CTX **ctx)
+{
+	if(!ctx || !*ctx)
+		return;
+	EVP_CIPHER_CTX_cleanup(*ctx);
+	EVP_CIPHER_CTX_free(*ctx);
+	*ctx=NULL;
+}
+
 char *get_endfile_str(uint64_t bytes, uint8_t *checksum)
 {
 	static char endmsg[128]="";
@@ -205,12 +214,16 @@ enum send_e send_whole_file_gzl(struct asfd *asfd, const char *datapth,
 		return SEND_FATAL;
 
 	if(!(md5=md5_alloc(__func__)))
+	{
+		enc_ctx_free(&enc_ctx);
 		return SEND_FATAL;
+	}
 
 	if(!md5_init(md5))
 	{
 		logp("md5_init() failed\n");
 		md5_free(&md5);
+		enc_ctx_free(&enc_ctx);
 		return SEND_FATAL;
 	}
 
@@ -226,9 +239,12 @@ enum send_e send_whole_file_gzl(struct asfd *asfd, const char *datapth,
 	strm.zfree = Z_NULL;
 	strm.opaque = Z_NULL;
 	if((zret=deflateInit2(&strm, compression, Z_DEFLATED, (15+16),
-		8, Z_DEFAULT_STRATEGY))!=Z_OK) {
-			md5_free(&md5);
-			return SEND_FATAL;
+		8, Z_DEFAULT_STRATEGY))!=Z_OK)
+	{
+		logp("deflateInit2 failed: %d\n", zret);
+		md5_free(&md5);
+		enc_ctx_free(&enc_ctx);
+		return SEND_FATAL;
 	}
 
 	do
@@ -401,12 +417,7 @@ enum send_e send_whole_file_gzl(struct asfd *asfd, const char *datapth,
 cleanup:
 	deflateEnd(&strm);
 
-	if(enc_ctx)
-	{
-		EVP_CIPHER_CTX_cleanup(enc_ctx);
-		EVP_CIPHER_CTX_free(enc_ctx);
-		enc_ctx=NULL;
-	}
+	enc_ctx_free(&enc_ctx);
 
 	if(ret==SEND_OK)
 	{

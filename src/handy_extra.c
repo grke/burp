@@ -47,7 +47,7 @@ EVP_CIPHER_CTX *enc_setup(int encrypt, const char *encryption_password,
 	int key_len;
 	EVP_CIPHER_CTX *ctx=NULL;
 	const EVP_CIPHER *cipher=NULL;
-	uint8_t enc_iv[9];
+	uint8_t enc_iv[EVP_MAX_IV_LENGTH];
 	uint8_t enc_key[256];
 
 	memset(enc_iv, 0, sizeof(enc_iv));
